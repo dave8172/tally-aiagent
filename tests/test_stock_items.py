@@ -156,3 +156,15 @@ def test_only_a_preparation_can_be_created():
 def test_there_is_no_alter_or_delete():
     import tally_aiagent.stock_items as si
     assert not [n for n in dir(si) if any(w in n.lower() for w in ("alter", "delete", "update", "remove"))]
+
+
+def test_vouchers_still_import_under_their_own_id():
+    """Adding report_id to import_data must not change the voucher envelope Metrix posts."""
+    from tally_aiagent import Line, Voucher
+    from tests.conftest import FakeTally as VoucherFake
+    tally = VoucherFake()
+    v = Voucher.purchase(voucher_number="PUR-1", date="20260909", party="Acme Supplies Pvt Ltd",
+                         item_ledger="Purchase Accounts", lines=[Line(item="Widget A", qty=1, rate="10")])
+    tally.post(tally.prepare(v), verify="off")
+    writes = [x for x in tally.sent if "<TALLYREQUEST>Import</TALLYREQUEST>" in x]
+    assert len(writes) == 1 and "<ID>Vouchers</ID>" in writes[0]
