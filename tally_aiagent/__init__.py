@@ -31,9 +31,10 @@ from .errors import (
 )
 from .masters import Masters, normalize
 from .posting import Preparation
+from .stock_items import ItemPreparation, StockItem
 from .vouchers import Charge, Entry, Line, Voucher
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "Tally",
@@ -44,6 +45,8 @@ __all__ = [
     "Entry",
     "Masters",
     "Preparation",
+    "StockItem",
+    "ItemPreparation",
     "normalize",
     "TallyError",
     "GateError",

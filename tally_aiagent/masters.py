@@ -36,10 +36,16 @@ class Masters:
 
     `items` maps stock item name -> {guid, parent, hsn, units}
     `ledgers` maps ledger name -> {guid, parent}
+    `groups` maps stock group name -> {parent, hsn, gst_rate}; `categories` and
+    `units` are the stock category and unit names. These three are what a new
+    stock item may hang off (stock_items.py).
     """
 
     items: dict[str, dict] = field(default_factory=dict)
     ledgers: dict[str, dict] = field(default_factory=dict)
+    groups: dict[str, dict] = field(default_factory=dict)
+    categories: set[str] = field(default_factory=set)
+    units: set[str] = field(default_factory=set)
 
     def __post_init__(self):
         self._item_index: dict[str, list[str]] = {}
@@ -164,6 +170,12 @@ def fetch_masters(tally) -> Masters:
         hsn = re.search(r"<HSNCODE>\s*(\d+)\s*</HSNCODE>", block)
         if name and hsn:
             group_hsn[name] = hsn.group(1)
+    masters.groups = parse_groups(raw)
+    for element, names in (("STOCKCATEGORY", masters.categories), ("UNIT", masters.units)):
+        for block in blocks(raw, element):
+            name = attr(block, element, "NAME")
+            if name and tag(block, "ISDELETED") != "Yes":
+                names.add(name)
 
     for block in blocks(raw, "STOCKITEM"):
         name = attr(block, "STOCKITEM", "NAME")
@@ -189,3 +201,22 @@ def fetch_masters(tally) -> Masters:
         }
 
     return masters
+
+
+def parse_groups(raw: str) -> dict[str, dict]:
+    """{stock group: {parent, hsn, gst_rate}} from a List of Accounts stock export.
+
+    `gst_rate` is the group's IGST rate as text ("18"), None when the group sets none.
+    """
+    groups = {}
+    for block in blocks(raw, "STOCKGROUP"):
+        name = attr(block, "STOCKGROUP", "NAME")
+        if not name or tag(block, "ISDELETED") == "Yes":
+            continue
+        hsn = re.search(r"<HSNCODE>\s*(\d+)\s*</HSNCODE>", block)
+        igst = re.search(r"<GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD>.*?<GSTRATE>\s*([\d.]+)\s*</GSTRATE>", block, re.S)
+        rate = None
+        if igst and float(igst.group(1)) != 0:
+            rate = igst.group(1).rstrip("0").rstrip(".") if "." in igst.group(1) else igst.group(1)
+        groups[name] = {"parent": tag(block, "PARENT") or "", "hsn": hsn.group(1) if hsn else None, "gst_rate": rate}
+    return groups

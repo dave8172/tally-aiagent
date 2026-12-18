@@ -131,12 +131,13 @@ class Tally:
         )
         return self._send(xml, timeout)
 
-    def import_data(self, body: str, timeout: int = WRITE_TIMEOUT) -> str:
+    def import_data(self, body: str, timeout: int = WRITE_TIMEOUT, report_id: str = "Vouchers") -> str:
         """Run an Import (write) request. `body` is one or more <TALLYMESSAGE>
-        elements, built without credentials — they are added here."""
+        elements, built without credentials — they are added here. `report_id` is
+        "Vouchers" for entries and "All Masters" for a new master."""
         xml = (
             "<ENVELOPE>"
-            + self._header("Import", "Vouchers")
+            + self._header("Import", report_id)
             + "<BODY><DESC><STATICVARIABLES>"
             f"<SVCURRENTCOMPANY>{esc(self.config.company)}</SVCURRENTCOMPANY>"
             "</STATICVARIABLES></DESC>"
@@ -176,6 +177,18 @@ class Tally:
         from .posting import post as _post
 
         return _post(self, preparation, verify=verify)
+
+    def prepare_stock_item(self, item, masters=None):
+        """Check a new stock item against Tally's masters. Sends nothing; raises GateError. See stock_items.py."""
+        from .stock_items import prepare_stock_item
+
+        return prepare_stock_item(self, item, masters)
+
+    def create_stock_item(self, preparation, verify: str = "warn") -> dict:
+        """Create a prepared stock item, then read it back and compare. Create only: no alter, no delete."""
+        from .stock_items import create_stock_item
+
+        return create_stock_item(self, preparation, verify)
 
     def read_voucher(self, voucher_number: str, voucher_type: str, on_date: str):
         """Read one voucher back out of Tally."""

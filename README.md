@@ -110,7 +110,8 @@ closed, or sitting on the company-select screen, nothing here can reach it.
 
 **2. A company created in Tally.** With your suppliers, customers and stock items in
 it. An empty company will connect fine and then be useless, because every name this
-tool writes has to already exist.
+tool writes has to already exist. (New stock items are the one exception: the library can create
+them, after the same kind of check. See [Creating a stock item](#creating-a-stock-item).)
 
 **3. Tally set to answer requests.** This is the step people miss:
 
@@ -395,6 +396,35 @@ A few details worth knowing:
   (Deleting a voucher over Tally's XML interface is unreliable in practice — it will
   report `Voucher does not exist!` for a voucher that plainly does. Delete in Tally.)
 
+### Creating a stock item
+
+The same check, turned around: a new item must name *nothing* Tally already holds, and
+must hang off a group, category and unit Tally does hold.
+
+```python
+from tally_aiagent import Tally, StockItem, GateError
+
+tally = Tally.from_env()
+item = StockItem(name="Meter X1", group="Test Instruments", unit="Nos", category="Acme",
+                 description="Acme meter", hsn="90304000", selling_price="45000")
+
+preparation = tally.prepare_stock_item(item)   # the check. sends nothing.
+print(preparation.as_text())
+result = tally.create_stock_item(preparation)  # writes, then reads back
+```
+
+It refuses, all at once: a name Tally already holds, exactly or once punctuation, case and
+spaces are ignored (`Meter-X1` against `Meter X1`); stray or doubled spaces; a group,
+category or unit Tally doesn't hold (Tally would quietly create an empty group with no HSN
+and no GST rate, and every sale of the item would go out untaxed); and an HSN the item
+won't actually get. HSN and GST come from the stock group, the way Tally's own "As per
+Company/Stock Group" works, so a different HSN means a different group.
+
+The item is written in the shape Tally gives an item entered by hand (GST applicable,
+goods, HSN and GST from the group, average cost), and read back and compared, including
+the HSN it ends up with through its group. **Create only:** there is no alter and no
+delete. Change or remove an item in Tally.
+
 ---
 
 ## What's verified, and what isn't
@@ -411,6 +441,7 @@ stock items and 519 ledgers.
 | **Purchase entries** | **Verified** — generated XML is byte-identical to production |
 | **Journal entries** | **Posted once** to a live company and read back correct; the builder still warns on use until more are checked |
 | **Sales entries** | **Verified structurally** — matches a real sales voucher field by field, but none has been posted |
+| **Creating stock items** | **Verified structurally** — 220 of 240 items entered by hand in a real company read back exactly in the shape this creates; none created yet |
 
 **How.** Six real supplier names were checked, four of which differ from Tally's own
 spelling by punctuation or case; all six resolved to Tally's spelling, and a near-miss
