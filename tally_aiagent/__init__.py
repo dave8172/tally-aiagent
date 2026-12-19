@@ -32,14 +32,16 @@ from .errors import (
 from .masters import Masters, normalize
 from .posting import Preparation
 from .stock_items import ItemPreparation, StockItem
-from .vouchers import Charge, Entry, Line, Voucher
+from .vouchers import Charge, Entry, Line, Party, Registration, Voucher
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "Tally",
     "TallyConfig",
     "Voucher",
+    "Party",
+    "Registration",
     "Line",
     "Charge",
     "Entry",

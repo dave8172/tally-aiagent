@@ -253,6 +253,10 @@ def post(tally, preparation, verify: str = "warn") -> dict:
     differences = compare(voucher, actual)
     result["differences"] = differences
     result["read_back"] = actual
+    # Not a difference: Tally marks every voucher that arrives by XML import "GST status uncertain"
+    # (seen on a live company's imported sales and purchases alike, and on some typed ones), and GSTR-1
+    # leaves such vouchers out until someone resolves them under Uncertain Transactions.
+    result["gst_uncertain"] = bool(actual and actual.get("gst_uncertain"))
     if actual:
         result["guid"] = actual.get("guid")
 
@@ -347,12 +351,19 @@ def _parse_voucher(block: str, voucher_number: str) -> dict:
         r"<ALLINVENTORYENTRIES\.LIST>.*?</ALLINVENTORYENTRIES\.LIST>", "", block, flags=re.S
     )
     party_amount = Decimal("0.00")
-    ledgers = []
+    ledgers, bill_refs = [], []
     for entry in re.findall(r"<LEDGERENTRIES\.LIST>(.*?)</LEDGERENTRIES\.LIST>", stripped, re.S):
-        name = tag(entry, "LEDGERNAME")
-        amount = Decimal(tag(entry, "AMOUNT") or "0")
-        if tag(entry, "ISPARTYLEDGER") == "Yes":
+        bills = re.findall(r"<BILLALLOCATIONS\.LIST>(.*?)</BILLALLOCATIONS\.LIST>", entry, re.S)
+        own = re.sub(r"<([A-Z0-9.]+\.LIST)\b[^>]*>.*?</\1>", "", entry, flags=re.S)
+        name = tag(own, "LEDGERNAME")
+        amount = Decimal(tag(own, "AMOUNT") or "0")
+        if tag(own, "ISPARTYLEDGER") == "Yes":
             party_amount = amount
+            bill_refs = [
+                {"name": tag(b, "NAME"), "type": tag(b, "BILLTYPE"), "amount": Decimal(tag(b, "AMOUNT") or "0")}
+                for b in bills
+                if tag(b, "NAME")
+            ]
         ledgers.append({"ledger": name, "amount": amount})
     return {
         "guid": tag(block, "GUID"),
@@ -365,6 +376,14 @@ def _parse_voucher(block: str, voucher_number: str) -> dict:
         "party_total": abs(party_amount),
         "lines": lines,
         "ledgers": ledgers,
+        "bill_refs": bill_refs,
+        "party_gstin": tag(stripped, "PARTYGSTIN") or "",
+        "state": tag(stripped, "STATENAME") or "",
+        "place_of_supply": tag(stripped, "PLACEOFSUPPLY") or "",
+        "consignee": tag(stripped, "CONSIGNEEMAILINGNAME") or "",
+        "consignee_gstin": tag(stripped, "CONSIGNEEGSTIN") or "",
+        "cmp_gstin": tag(stripped, "CMPGSTIN") or "",
+        "gst_uncertain": tag(stripped, "VCHGSTSTATUSISUNCERTAIN") == "Yes",
     }
 
 
@@ -396,6 +415,29 @@ def compare(voucher, actual: dict | None) -> list[str]:
             differences.append(
                 f"party: sent {voucher.tally_party!r}, Tally has {actual.get('party')!r}"
             )
+        sent_lines = sorted((l.tally_item or "", money(l.amount)) for l in voucher.lines)
+        got_lines = sorted((l["item"] or "", money(l["amount"])) for l in actual["lines"])
+        if len(sent_lines) == len(got_lines) and sent_lines != got_lines:
+            differences.append(f"lines: sent {sent_lines}, Tally has {got_lines}")
+        # GST details: only what was sent is checked, so a voucher sent without them is judged as before
+        expected = []
+        if voucher.buyer:
+            expected += [("party GSTIN", voucher.buyer.gstin or "", "party_gstin"),
+                         ("party state", voucher.buyer.state or "", "state")]
+        if voucher.consignee:
+            expected += [("consignee", voucher.consignee.name, "consignee"),
+                         ("consignee GSTIN", voucher.consignee.gstin or "", "consignee_gstin")]
+        if voucher.place_of_supply:
+            expected.append(("place of supply", voucher.place_of_supply, "place_of_supply"))
+        if voucher.registration:
+            expected.append(("own GSTIN", voucher.registration.gstin, "cmp_gstin"))
+        for label, sent, key in expected:
+            if sent != (actual.get(key) or ""):
+                differences.append(f"{label}: sent {sent!r}, Tally has {actual.get(key)!r}")
+        if voucher.bill_reference:
+            refs = [b["name"] for b in actual.get("bill_refs") or []]
+            if voucher.bill_reference not in refs:
+                differences.append(f"bill reference: sent {voucher.bill_reference!r}, Tally has {refs}")
     return differences
 
 

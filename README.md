@@ -440,7 +440,7 @@ stock items and 519 ledgers.
 | Money and rounding | **Verified** — reproduces a real voucher to the paisa |
 | **Purchase entries** | **Verified** — generated XML is byte-identical to production |
 | **Journal entries** | **Posted once** to a live company and read back correct; the builder still warns on use until more are checked |
-| **Sales entries** | **Verified structurally** — matches a real sales voucher field by field, but none has been posted |
+| **Sales entries** | **Posted to a live company** (0.4.0; the test entries are removed by hand in Tally) and read back: every field Tally stored matches a sale typed in Tally, GST details included; the builder still warns on use until more are checked |
 | **Creating stock items** | **Verified structurally** — 220 of 240 items entered by hand in a real company read back exactly in the shape this creates; none created yet |
 
 **How.** Six real supplier names were checked, four of which differ from Tally's own
@@ -461,10 +461,43 @@ tests:
   line error; it returns `EXCEPTIONS=1` with no message at all and creates nothing.
 - **Auto-numbered voucher types** broke reading back by number, as described above.
 
-Sales is the one gap: the shape matches a real voucher exactly, but a shape that matches
-is not the same as an entry Tally accepted. **Post one to a test company first and read
-the verification output** — which is what the read-back check is for. If you do, a PR
-confirming or correcting it is the most useful thing this repo can receive.
+**GST sales (0.4.0).** A sale typed in Tally (billed to one state, shipped to another, a
+trade discount, IGST, a round-off) was rebuilt through the library, posted to a live company
+and exported again: of the roughly 300 fields Tally stores, the only ones that differ are
+Tally's own markers for "typed by hand" and the GST status below. Give `Voucher.sales()` the
+`buyer`, `consignee`, `place_of_supply` (the buyer's state for bill-to/ship-to), your
+`registration` and a `bill_reference`, and put GST on your output tax ledgers as
+`Charge(..., tax=True)`. Three things only the live post showed:
+
+- **The round-off on a sale has the sale's own sign** (`invoice_total` minus goods and
+  charges, credited like the goods). Before 0.4.0 the sales builder used the purchase sign.
+- **Tax lines need the amount Tally itself computes** (`VATEXPAMOUNT`), or Tally reads the tax
+  as typed over. `tax=True` writes it.
+- **Tally marks every voucher that arrives by XML import "GST status uncertain"**, sales and
+  purchases alike, however exact it is (and some typed vouchers too). GSTR-1 leaves such
+  vouchers out until someone resolves them under *Uncertain Transactions* in Tally. `post()`
+  reports it as `result["gst_uncertain"]`, not as a difference: the voucher holds what was sent.
+
+### A GST sale
+
+```python
+from tally_aiagent import Charge, Line, Party, Registration, Voucher
+
+voucher = Voucher.sales(
+    voucher_number="S-101/2627", date="20260915", party="Beta Traders & Co",
+    item_ledger="Sales Accounts",            # your chart of accounts: no defaults, on purpose
+    lines=[Line(item="Widget A", qty=2, rate="1500", discount_pct="10")],   # 2700.00
+    charges=[Charge(ledger="Output IGST", amount="486.00", tax=True)],
+    round_off_ledger="Round Off", invoice_total="3186",
+    buyer=Party(name="Beta Traders & Co", address=["1 Test Road"], state="Karnataka",
+                gstin="29ABCDE1234F1Z5", pincode="560001", registration_type="Regular"),
+    consignee=Party(name="Site & Store", address=["2 Plant Road"], state="Kerala"),
+    place_of_supply="Karnataka",
+    registration=Registration(name="Gujarat Registration", gstin="24AAAAA0000A1Z5", state="Gujarat"),
+    bill_reference="S-101/2627",             # a bill-wise party: the invoice is a New Ref
+)
+result = tally.post(tally.prepare(voucher))  # differences == []; result["gst_uncertain"]: resolve in GSTR-1
+```
 
 ## Security
 

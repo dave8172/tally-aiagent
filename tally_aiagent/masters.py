@@ -35,7 +35,8 @@ class Masters:
     """Canonical names exactly as Tally holds them.
 
     `items` maps stock item name -> {guid, parent, hsn, units}
-    `ledgers` maps ledger name -> {guid, parent}
+    `ledgers` maps ledger name -> {guid, parent, mailing_name, address, state,
+    pincode, country, gstin, registration_type, billwise} (blank where unset)
     `groups` maps stock group name -> {parent, hsn, gst_rate}; `categories` and
     `units` are the stock category and unit names. These three are what a new
     stock item may hang off (stock_items.py).
@@ -198,9 +199,33 @@ def fetch_masters(tally) -> Masters:
         masters.ledgers[name] = {
             "guid": tag(block, "GUID"),
             "parent": tag(block, "PARENT") or "",
+            **_party_details(block),
         }
 
     return masters
+
+
+def _party_details(block: str) -> dict:
+    """A party ledger's printed details: mailing name, address, state, pincode,
+    GSTIN and registration type, from its latest dated mailing and GST records
+    (Tally keeps a history, each with APPLICABLEFROM). Never a balance."""
+    def latest(list_tag: str) -> str:
+        found = re.findall(rf"<{list_tag}>(.*?)</{list_tag}>", block, re.S)
+        return max(found, key=lambda b: tag(b, "APPLICABLEFROM") or "") if found else ""
+
+    mailing, gst = latest(r"LEDMAILINGDETAILS\.LIST"), latest(r"LEDGSTREGDETAILS\.LIST")
+    address = [a.strip() for a in re.findall(r"<ADDRESS>([^<]*)</ADDRESS>", mailing) if a.strip()]
+    from html import unescape
+    return {
+        "mailing_name": tag(mailing, "MAILINGNAME") or "",
+        "address": [unescape(a) for a in address],
+        "state": tag(mailing, "STATE") or "",
+        "pincode": tag(mailing, "PINCODE") or "",
+        "country": tag(mailing, "COUNTRY") or "",
+        "gstin": tag(gst, "GSTIN") or "",
+        "registration_type": tag(gst, "GSTREGISTRATIONTYPE") or "",
+        "billwise": tag(block, "ISBILLWISEON") == "Yes",
+    }
 
 
 def parse_groups(raw: str) -> dict[str, dict]:

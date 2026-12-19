@@ -52,6 +52,7 @@ class Line:
     unit_cost: Decimal | int | str | None = None
     currency_rate: Decimal | int | str | None = None
     unit: str | None = None
+    discount_pct: Decimal | int | str | None = None  # a sale's trade discount, as Tally's Disc % column
 
     # filled in by prepare()
     tally_item: str | None = None
@@ -69,7 +70,44 @@ class Line:
             raise ValueError(
                 f"Line {self.item!r} needs either rate, or unit_cost plus currency_rate."
             )
-        return rate, money(rate * exact(self.qty))
+        if self.discount_pct in (None, ""):
+            return rate, money(rate * exact(self.qty))
+        discount = exact(self.discount_pct)
+        if not Decimal("0") <= discount < Decimal("100"):
+            raise ValueError(f"Line {self.item!r}: discount must be from 0 to under 100 per cent.")
+        # Tally's own arithmetic: rate x qty, less the discount, rounded once (as a typed sale reads back)
+        return rate, money(rate * exact(self.qty) * (Decimal("100") - discount) / Decimal("100"))
+
+
+@dataclass
+class Party:
+    """Who is billed, or where the goods go, as printed on a GST invoice.
+
+    `state` is the state's name as Tally spells it ("Maharashtra"). For the
+    buyer, these are the voucher's own party details (PARTYGSTIN, STATENAME,
+    ADDRESS.LIST); for the consignee, the ship-to block. Tally copies the
+    buyer's from the ledger when a person types the invoice, but an imported
+    voucher holds only what it is sent, and GST returns read the voucher.
+    """
+
+    name: str
+    address: list[str] = field(default_factory=list)
+    state: str | None = None
+    gstin: str | None = None
+    pincode: str | None = None
+    country: str = "India"
+    registration_type: str | None = None  # Regular, Composition, Unregistered/Consumer: as Tally names it
+
+
+@dataclass
+class Registration:
+    """Your own GST registration the sale is made under, as Tally names it
+    (e.g. "Maharashtra Registration"), with its GSTIN and state."""
+
+    name: str
+    gstin: str
+    state: str
+    registration_type: str = "Regular"
 
 
 @dataclass
@@ -82,6 +120,10 @@ class Charge:
     ledger: str
     amount: Decimal | int | str
     tally_ledger: str | None = None
+    # A GST duty ledger (Output CGST/SGST/IGST): its amount is also written as the amount Tally itself
+    # computes (VATEXPAMOUNT), as a typed invoice stores it. Without it Tally treats the tax as typed over
+    # and marks the voucher's GST status "uncertain", which GSTR-1 leaves out (a live sale read back so).
+    tax: bool = False
 
 
 @dataclass
@@ -124,6 +166,13 @@ class Voucher:
 
     round_off_ledger: str | None = None
     invoice_total: Decimal | int | str | None = None
+
+    # GST invoice details (sales); all optional, and nothing is written for those left out
+    buyer: Party | None = None
+    consignee: Party | None = None
+    place_of_supply: str | None = None
+    registration: Registration | None = None
+    bill_reference: str | None = None  # a bill-wise "New Ref" on the party, under this name
 
     # filled in by prepare()
     tally_party: str | None = None
@@ -194,9 +243,21 @@ class Voucher:
         narration: str = "",
         round_off_ledger: str | None = None,
         invoice_total=None,
+        buyer: Party | None = None,
+        consignee: Party | None = None,
+        place_of_supply: str | None = None,
+        registration: Registration | None = None,
+        bill_reference: str | None = None,
     ) -> "Voucher":
         """A sale (customer invoice). Credits stock and the sales ledger,
         debits the customer.
+
+        For a GST invoice give `buyer` (bill to), `consignee` (ship to; defaults
+        to nothing, not to the buyer), `place_of_supply` (a state name),
+        `registration` (your own) and, for a bill-wise party ledger,
+        `bill_reference` (usually the invoice number). GST itself goes in as
+        charges on your output tax ledgers: the amounts are yours, not
+        recomputed by Tally on import.
 
         NOT verified against a real Tally sales voucher — see MATURITY above.
         """
@@ -215,6 +276,11 @@ class Voucher:
             narration=narration,
             round_off_ledger=round_off_ledger,
             invoice_total=invoice_total,
+            buyer=buyer,
+            consignee=consignee,
+            place_of_supply=place_of_supply,
+            registration=registration,
+            bill_reference=bill_reference,
         )
 
     @classmethod
@@ -288,6 +354,7 @@ class Voucher:
             )
             if self.country:
                 parts.append(f"<COUNTRYOFRESIDENCE>{esc(self.country)}</COUNTRYOFRESIDENCE>")
+            parts.extend(self._gst_details())
             parts.extend(
                 [
                     "<PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>",
@@ -301,6 +368,54 @@ class Voucher:
         parts.extend(self._journal_entries() if not invoice else self._invoice_body())
         parts.append("</VOUCHER>")
         return '<TALLYMESSAGE xmlns:UDF="TallyUDF">' + "".join(parts) + "</TALLYMESSAGE>"
+
+    def _gst_details(self) -> list[str]:
+        """Party, consignee, place of supply and own registration, in the
+        element names a real Tally sales voucher exports. Empty when none is
+        given, so a purchase is byte-for-byte what it always was."""
+        parts = []
+        reg = self.registration
+        if reg:
+            parts.extend(
+                [
+                    f'<GSTREGISTRATION TAXTYPE="GST" TAXREGISTRATION="{esc(reg.gstin)}">{esc(reg.name)}</GSTREGISTRATION>',
+                    f"<CMPGSTIN>{esc(reg.gstin)}</CMPGSTIN>",
+                    f"<CMPGSTREGISTRATIONTYPE>{esc(reg.registration_type)}</CMPGSTREGISTRATIONTYPE>",
+                    f"<CMPGSTSTATE>{esc(reg.state)}</CMPGSTSTATE>",
+                ]
+            )
+        b = self.buyer
+        if b:
+            parts.append(_address_list("ADDRESS.LIST", "ADDRESS", b.address))
+            parts.append(f"<PARTYMAILINGNAME>{esc(b.name)}</PARTYMAILINGNAME>")
+            if b.registration_type:
+                parts.append(f"<GSTREGISTRATIONTYPE>{esc(b.registration_type)}</GSTREGISTRATIONTYPE>")
+            if b.state:
+                parts.append(f"<STATENAME>{esc(b.state)}</STATENAME>")
+            if any(l.discount_pct not in (None, "") for l in self.lines):
+                parts.append("<DISCOUNTFORMAT>Percentage</DISCOUNTFORMAT>")
+            if not self.country and b.country:
+                parts.append(f"<COUNTRYOFRESIDENCE>{esc(b.country)}</COUNTRYOFRESIDENCE>")
+            if b.gstin:
+                parts.append(f"<PARTYGSTIN>{esc(b.gstin)}</PARTYGSTIN>")
+            if b.pincode:
+                parts.append(f"<PARTYPINCODE>{esc(b.pincode)}</PARTYPINCODE>")
+        c = self.consignee
+        if c:
+            parts.append(_address_list("BASICBUYERADDRESS.LIST", "BASICBUYERADDRESS", c.address))
+            parts.append(f"<BASICBUYERNAME>{esc(c.name)}</BASICBUYERNAME>")
+            parts.append(f"<CONSIGNEEMAILINGNAME>{esc(c.name)}</CONSIGNEEMAILINGNAME>")
+            if c.gstin:
+                parts.append(f"<CONSIGNEEGSTIN>{esc(c.gstin)}</CONSIGNEEGSTIN>")
+            if c.state:
+                parts.append(f"<CONSIGNEESTATENAME>{esc(c.state)}</CONSIGNEESTATENAME>")
+            if c.pincode:
+                parts.append(f"<CONSIGNEEPINCODE>{esc(c.pincode)}</CONSIGNEEPINCODE>")
+            if c.country:
+                parts.append(f"<CONSIGNEECOUNTRYNAME>{esc(c.country)}</CONSIGNEECOUNTRYNAME>")
+        if self.place_of_supply:
+            parts.append(f"<PLACEOFSUPPLY>{esc(self.place_of_supply)}</PLACEOFSUPPLY>")
+        return parts
 
     def _invoice_body(self) -> list[str]:
         buying = self.kind == "purchase"
@@ -317,7 +432,8 @@ class Voucher:
                 f"<ISLASTDEEMEDPOSITIVE>{deemed_positive}</ISLASTDEEMEDPOSITIVE>"
                 "<ISAUTONEGATE>No</ISAUTONEGATE>"
                 f"<RATE>{line.resolved_rate}/{esc(unit)}</RATE>"
-                f"<AMOUNT>{goods_sign}{line.amount}</AMOUNT>"
+                + (f"<DISCOUNT>{_plain(line.discount_pct)}</DISCOUNT>" if line.discount_pct not in (None, "") else "")
+                + f"<AMOUNT>{goods_sign}{line.amount}</AMOUNT>"
                 f"<ACTUALQTY> {line.qty} {esc(unit)}</ACTUALQTY>"
                 f"<BILLEDQTY> {line.qty} {esc(unit)}</BILLEDQTY>"
                 "<ACCOUNTINGALLOCATIONS.LIST>"
@@ -336,7 +452,16 @@ class Voucher:
             f"<ISDEEMEDPOSITIVE>{'No' if buying else 'Yes'}</ISDEEMEDPOSITIVE>"
             "<ISPARTYLEDGER>Yes</ISPARTYLEDGER>"
             f"<AMOUNT>{party_sign}{self.party_total}</AMOUNT>"
-            "</LEDGERENTRIES.LIST>"
+            + (
+                "<BILLALLOCATIONS.LIST>"
+                f"<NAME>{esc(self.bill_reference)}</NAME>"
+                "<BILLTYPE>New Ref</BILLTYPE>"
+                f"<AMOUNT>{party_sign}{self.party_total}</AMOUNT>"
+                "</BILLALLOCATIONS.LIST>"
+                if self.bill_reference
+                else ""
+            )
+            + "</LEDGERENTRIES.LIST>"
         )
         for charge in self.charges:
             amount = money(charge.amount)
@@ -348,17 +473,38 @@ class Voucher:
                 f"<ISDEEMEDPOSITIVE>{deemed_positive}</ISDEEMEDPOSITIVE>"
                 "<ISPARTYLEDGER>No</ISPARTYLEDGER>"
                 f"<AMOUNT>{goods_sign}{amount}</AMOUNT>"
-                "</LEDGERENTRIES.LIST>"
+                + (f"<VATEXPAMOUNT>{goods_sign}{amount}</VATEXPAMOUNT>" if charge.tax else "")
+                + "</LEDGERENTRIES.LIST>"
             )
         if self.round_off and self.round_off_ledger:
-            parts.append(
-                "<LEDGERENTRIES.LIST>"
-                f"<LEDGERNAME>{esc(self.round_off_ledger)}</LEDGERNAME>"
-                f"<ISDEEMEDPOSITIVE>{'Yes' if self.round_off < 0 else 'No'}</ISDEEMEDPOSITIVE>"
-                "<ISPARTYLEDGER>No</ISPARTYLEDGER>"
-                f"<AMOUNT>{-self.round_off}</AMOUNT>"
-                "</LEDGERENTRIES.LIST>"
-            )
+            # round_off = party total - (goods + charges). On a purchase it sits with
+            # the goods (debit side); on a sale with the goods' credit side, so its
+            # signed amount is round_off itself. A real Tally sale exports exactly
+            # that (positive when rounded up, negative when down), ISDEEMEDPOSITIVE No both ways.
+            if buying:
+                deemed, amount = ("Yes" if self.round_off < 0 else "No"), -self.round_off
+                parts.append(
+                    "<LEDGERENTRIES.LIST>"
+                    f"<LEDGERNAME>{esc(self.round_off_ledger)}</LEDGERNAME>"
+                    f"<ISDEEMEDPOSITIVE>{deemed}</ISDEEMEDPOSITIVE>"
+                    "<ISPARTYLEDGER>No</ISPARTYLEDGER>"
+                    f"<AMOUNT>{amount}</AMOUNT>"
+                    "</LEDGERENTRIES.LIST>"
+                )
+            else:
+                # As a typed sale stores it: rounded to the rupee by Tally's own rule, the amount also given
+                # as computed. Without these the round-off reads as typed over, like an untagged tax line.
+                parts.append(
+                    "<LEDGERENTRIES.LIST>"
+                    "<ROUNDTYPE>Normal Rounding</ROUNDTYPE>"
+                    f"<LEDGERNAME>{esc(self.round_off_ledger)}</LEDGERNAME>"
+                    "<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>"
+                    "<ISPARTYLEDGER>No</ISPARTYLEDGER>"
+                    "<ROUNDLIMIT> 1</ROUNDLIMIT>"
+                    f"<AMOUNT>{self.round_off}</AMOUNT>"
+                    f"<VATEXPAMOUNT>{self.round_off}</VATEXPAMOUNT>"
+                    "</LEDGERENTRIES.LIST>"
+                )
         return parts
 
     def _journal_entries(self) -> list[str]:
@@ -386,3 +532,15 @@ class Voucher:
                 "</ALLLEDGERENTRIES.LIST>"
             )
         return parts
+
+
+def _address_list(list_tag: str, line_tag: str, lines) -> str:
+    inner = "".join(f"<{line_tag}>{esc(x)}</{line_tag}>" for x in (lines or []) if str(x).strip())
+    return f'<{list_tag} TYPE="String">{inner}</{list_tag}>'
+
+
+def _plain(value) -> str:
+    """12.50 -> 12.5, 50.00 -> 50: Tally's Disc % as a person types it."""
+    d = exact(value)
+    text = format(d.normalize(), "f")
+    return text
